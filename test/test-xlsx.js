@@ -19,6 +19,7 @@ var TGTDIR = __dirname + '/../test_files/';
 
 
 var AdmZip = require('adm-zip');
+var zipParts = require('./zip-parts');
 
 
 var docxEquivalent = function (path1, path2, subdocs) {
@@ -77,4 +78,33 @@ describe("XLSX generator", function () {
 		done ();
 	});
   });
+});
+
+describe("XLSX generator escaping", function () {
+	var generateParts = function (xlsx, filename, check, done) {
+		zipParts.generateParts(xlsx, OUTDIR + filename, check, done);
+	};
+
+	it("escapes the creator in the document properties", function (done) {
+		var xlsx = officegen({ type: 'xlsx', creator: 'Ada</Company><Company>Ada' });
+		xlsx.makeNewSheet().setCell('A1', 'total');
+
+		generateParts(xlsx, 'test-xlsx-escape-creator.xlsx', function (part) {
+			assert.notEqual(part('docProps/core.xml').indexOf('<dc:creator>Ada&lt;/Company&gt;&lt;Company&gt;Ada</dc:creator>'), -1);
+			assert.equal(part('docProps/app.xml').match(/<Company>/g).length, 1);
+		}, done);
+	});
+
+	it("escapes the sheet name and column widths", function (done) {
+		var xlsx = officegen('xlsx');
+		var sheet = xlsx.makeNewSheet();
+		sheet.name = 'Sales" sheetId="1" r:id="rId1"/><sheet name="Hidden';
+		sheet.width = ['12"/><col min="9" max="9" width="1'];
+		sheet.setCell('A1', 'total');
+
+		generateParts(xlsx, 'test-xlsx-escape-sheet.xlsx', function (part) {
+			assert.equal(part('xl/workbook.xml').match(/<sheet /g).length, 1);
+			assert.equal(part('xl/worksheets/sheet1.xml').match(/<col /g).length, 1);
+		}, done);
+	});
 });

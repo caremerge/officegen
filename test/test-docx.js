@@ -18,6 +18,7 @@ var OUTDIR = __dirname + "/../tmp/";
 var TGTDIR = __dirname + '/../test_files/';
 
 var AdmZip = require('adm-zip');
+var zipParts = require('./zip-parts');
 
 
 var docxEquivalent = function (path1, path2, subdocs) {
@@ -154,4 +155,100 @@ describe("DOCX generator", function () {
 		done ();
 	});
   });
+});
+
+describe("DOCX generator escaping", function () {
+	var TEMPLATE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate';
+	var RELS = 'word/_rels/document.xml.rels';
+
+	var generateParts = function (docx, filename, check, done) {
+		zipParts.generateParts(docx, OUTDIR + filename, check, done);
+	};
+
+	var relBreakout = 'http://example.com/a" TargetMode="External"/><Relationship Id="rId99" Type="' + TEMPLATE_REL + '" Target="http://example.com/t.dotm';
+	var fieldMarkup = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> INCLUDEPICTURE "http://example.com/p.png" </w:instrText></w:r>';
+	var marginBreakout = '1440"/><w:pgSz w:w="1" w:h="1"/><w:pgMar w:top="1440';
+
+	it("escapes an image link inside its hyperlink relationship", function (done) {
+		var docx = officegen('docx');
+		docx.createP().addImage(path.resolve(IMAGEDIR, 'images_for_examples/image1.png'), { link: relBreakout });
+
+		generateParts(docx, 'test-doc-escape-link.docx', function (part) {
+			var rels = part(RELS);
+			assert.equal(rels.indexOf('Type="' + TEMPLATE_REL + '"'), -1);
+			assert.notEqual(rels.indexOf('Target="http://example.com/a&quot; TargetMode=&quot;External&quot;/&gt;&lt;Relationship'), -1);
+		}, done);
+	});
+
+	it("escapes a table image link inside its hyperlink relationship", function (done) {
+		var docx = officegen('docx');
+		docx.createTable([
+			[[{ type: 'image', path: path.resolve(IMAGEDIR, 'images_for_examples/image1.png'), opts: { cx: 16, cy: 16, link: relBreakout } }]]
+		], { tableColWidth: 1000 });
+
+		generateParts(docx, 'test-doc-escape-table-link.docx', function (part) {
+			assert.equal(part(RELS).indexOf('Type="' + TEMPLATE_REL + '"'), -1);
+		}, done);
+	});
+
+	it("falls back to png for an image format that is not a plain extension", function (done) {
+		var imagePath = OUTDIR + 'not-an-image.dat';
+		fs.writeFileSync(imagePath, 'not an image');
+		var docx = officegen('docx');
+		docx.createP().addImage(imagePath, { cx: 10, cy: 10 }, 'png" TargetMode="External"/><Relationship Id="rId99" Type="' + TEMPLATE_REL + '" Target="x');
+
+		generateParts(docx, 'test-doc-escape-format.docx', function (part) {
+			var rels = part(RELS);
+			assert.equal(rels.indexOf('Type="' + TEMPLATE_REL + '"'), -1);
+			assert.notEqual(rels.indexOf('Target="media/image1.png"'), -1);
+		}, done);
+	});
+
+	it("escapes text and paragraph style attributes", function (done) {
+		var docx = officegen('docx');
+		var pObj = docx.createP({
+			list_type: '1"/></w:numPr></w:pPr>' + fieldMarkup + '<w:pPr><w:numPr><w:numId w:val="1',
+			backline: 'EEEEEE"/></w:pPr>' + fieldMarkup + '<w:pPr><w:shd w:color="EEEEEE'
+		});
+		pObj.addText('styled', {
+			color: '000000"/></w:rPr></w:r>' + fieldMarkup + '<w:r><w:rPr><w:color w:val="000000',
+			back: 'FFFF00"/></w:rPr></w:r>' + fieldMarkup + '<w:r><w:rPr><w:shd w:fill="FFFF00',
+			font_face: 'Arial"/></w:rPr></w:r>' + fieldMarkup + '<w:r><w:rPr><w:rFonts w:ascii="Arial'
+		});
+
+		generateParts(docx, 'test-doc-escape-styles.docx', function (part) {
+			var doc = part('word/document.xml');
+			assert.notEqual(doc.indexOf('styled'), -1);
+			assert.equal(doc.indexOf('<w:fldChar'), -1);
+			assert.equal(doc.indexOf('<w:instrText'), -1);
+		}, done);
+	});
+
+	it("escapes portrait page margins", function (done) {
+		var docx = officegen({ type: 'docx', margin: marginBreakout });
+		docx.createP().addText('body');
+
+		generateParts(docx, 'test-doc-escape-margin.docx', function (part) {
+			assert.equal(part('word/document.xml').match(/<w:pgSz /g).length, 1);
+		}, done);
+	});
+
+	it("escapes landscape page margins", function (done) {
+		var docx = officegen({ type: 'docx', orientation: 'landscape', marginTop: marginBreakout });
+		docx.createP().addText('body');
+
+		generateParts(docx, 'test-doc-escape-margin-landscape.docx', function (part) {
+			assert.equal(part('word/document.xml').match(/<w:pgSz /g).length, 1);
+		}, done);
+	});
+
+	it("escapes the creator in the document properties", function (done) {
+		var docx = officegen({ type: 'docx', creator: 'Ada</Company><Company>Ada' });
+		docx.createP().addText('body');
+
+		generateParts(docx, 'test-doc-escape-creator.docx', function (part) {
+			assert.notEqual(part('docProps/core.xml').indexOf('<dc:creator>Ada&lt;/Company&gt;&lt;Company&gt;Ada</dc:creator>'), -1);
+			assert.equal(part('docProps/app.xml').match(/<Company>/g).length, 1);
+		}, done);
+	});
 });

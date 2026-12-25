@@ -19,6 +19,7 @@ var TGTDIR = __dirname + '/../test_files/';
 
 
 var AdmZip = require('adm-zip');
+var zipParts = require('./zip-parts');
 
 
 var pptxEquivalent = function (path1, path2, subdocs) {
@@ -246,4 +247,87 @@ describe("PPTX generator", function () {
 		done ();
 	});
   });
+});
+
+describe("PPTX generator escaping", function () {
+	var TEMPLATE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate';
+	var RELS = 'ppt/slides/_rels/slide1.xml.rels';
+	var IMAGE = path.resolve(__dirname, '../examples/images_for_examples/image1.png');
+	var linkMarkup = '<a:hlinkClick r:id="rId99"/>';
+
+	var generateParts = function (pptx, filename, check, done) {
+		zipParts.generateParts(pptx, OUTDIR + filename, check, done);
+	};
+
+	it("escapes an image link inside its hyperlink relationship", function (done) {
+		var pptx = officegen('pptx');
+		pptx.makeNewSlide().addImage(IMAGE, {
+			x: 10, y: 10, cx: 40, cy: 40,
+			link: 'http://example.com/a" TargetMode="External"/><Relationship Id="rId99" Type="' + TEMPLATE_REL + '" Target="http://example.com/t.dotm'
+		});
+
+		generateParts(pptx, 'test-ppt-escape-link.pptx', function (part) {
+			var rels = part(RELS);
+			assert.equal(rels.indexOf('Type="' + TEMPLATE_REL + '"'), -1);
+			assert.notEqual(rels.indexOf('Target="http://example.com/a&quot; TargetMode=&quot;External&quot;/&gt;&lt;Relationship'), -1);
+		}, done);
+	});
+
+	it("falls back to png for an image format that is not a plain extension", function (done) {
+		var imagePath = OUTDIR + 'not-an-image.dat';
+		fs.writeFileSync(imagePath, 'not an image');
+		var pptx = officegen('pptx');
+		pptx.makeNewSlide().addImage(imagePath, { x: 10, y: 10, cx: 10, cy: 10 }, undefined, undefined, undefined,
+			'png" TargetMode="External"/><Relationship Id="rId99" Type="' + TEMPLATE_REL + '" Target="x');
+
+		generateParts(pptx, 'test-ppt-escape-format.pptx', function (part) {
+			var rels = part(RELS);
+			assert.equal(rels.indexOf('Type="' + TEMPLATE_REL + '"'), -1);
+			assert.notEqual(rels.indexOf('Target="../media/image1.png"'), -1);
+		}, done);
+	});
+
+	it("escapes text, shape, and effect attributes", function (done) {
+		var pptx = officegen('pptx');
+		var slide = pptx.makeNewSlide();
+		slide.addText('styled', {
+			x: 10, y: 10, cx: 100, cy: 40,
+			color: 'FF0000">' + linkMarkup + '<a:srgbClr val="FF0000',
+			font_face: 'Arial" pitchFamily="34" charset="0"/>' + linkMarkup + '<a:latin typeface="Arial',
+			bodyProp: {
+				anchor: 'ctr">' + linkMarkup + '<a:bodyPr anchor="ctr',
+				anchorCtr: '0">' + linkMarkup + '<a:bodyPr anchorCtr="0',
+				wrap: 'square">' + linkMarkup + '<a:bodyPr wrap="square'
+			}
+		});
+		slide.addShape({
+			name: 'rect">' + linkMarkup + '<a:prstGeom prst="rect',
+			displayName: 'box',
+			avLst: { 'adj"><a:gd name="extra': '1' }
+		}, {
+			x: 20, y: 50, cx: 40, cy: 40,
+			line: '000000',
+			line_head: 'triangle">' + linkMarkup + '<a:headEnd type="triangle',
+			line_tail: 'triangle">' + linkMarkup + '<a:tailEnd type="triangle'
+		});
+		slide.addText('shadow', { x: 10, y: 100, cx: 40, cy: 20 })
+			.setShadowEffect('outerShadow', null, 'black"/>' + linkMarkup + '<a:prstClr val="black', 40);
+
+		generateParts(pptx, 'test-ppt-escape-styles.pptx', function (part) {
+			var slideXml = part('ppt/slides/slide1.xml');
+			assert.notEqual(slideXml.indexOf('styled'), -1);
+			assert.equal(slideXml.indexOf('<a:hlinkClick'), -1);
+			assert.equal(slideXml.indexOf('<a:gd name="extra"'), -1);
+		}, done);
+	});
+
+	it("escapes the creator in the document properties", function (done) {
+		var pptx = officegen({ type: 'pptx', creator: 'Ada</Company><Company>Ada' });
+		pptx.makeNewSlide();
+
+		generateParts(pptx, 'test-ppt-escape-creator.pptx', function (part) {
+			assert.notEqual(part('docProps/core.xml').indexOf('<dc:creator>Ada&lt;/Company&gt;&lt;Company&gt;Ada</dc:creator>'), -1);
+			assert.equal(part('docProps/app.xml').match(/<Company>/g).length, 1);
+		}, done);
+	});
 });
